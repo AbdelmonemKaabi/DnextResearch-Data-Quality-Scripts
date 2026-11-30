@@ -6,3 +6,4 @@ __pycache__/
 month_checks_result.xlsx
 ~$*
 dataset_vs_tradingeconomics_result.xlsx
+duplicates_result.xlsx

@@ -61,7 +61,9 @@ Contrairement à `compare_all_clustered_vs_tradingeconomics.py`, la valeur est l
 **Devise de comparaison**, décidée mois par mois (colonne `compared_in`) :
 
 - toutes les valeurs du mois sont dans la devise de Trading Economics (ex. TND pour la Tunisie, EUR pour la Finlande) → comparaison directe dans cette devise, sans taux de change ;
-- sinon (autre devise, ou plusieurs devises dans le mois) → tout est converti en USD (même conversion que `compare_aggregated_sources.py`) et comparé à la série TE en USD. Un mois dont une devise n'a pas de taux est `NON_COMPARABLE` (`source_conversion_echouee`).
+- sinon (autre devise, ou plusieurs devises dans le mois) → tout est converti en USD (même conversion que `compare_aggregated_sources.py`) et comparé à la série TE en USD. Un mois dont une devise n'a pas de taux est `NON_COMPARABLE` (`source_conversion_echouee`). En dernier recours, `exchange_rate.USD_PEG_FALLBACKS` donne la parité fixe d'une période sans taux de marché : le boliviano à 6,96 BOB = 1 USD de novembre 2011 à décembre 2025 (currency-api n'a pas de taux BOB avant mars 2024, et le BOB flotte depuis 2026).
+
+**Devise fausse dans la source** : `CURRENCY_CORRECTIONS` liste les datasets dont la colonne `Currency` ne correspond pas aux valeurs, avec la devise affichée et la devise réelle. Les deux datasets Statistics Canada (`dnexr-statscan-…`) marquent USD des valeurs en CAD : elles sont traitées comme des CAD et comparées à Trading Economics en CAD, sans conversion, et la note du résumé le signale.
 
 Les devises du dataset sont listées par mois (`dataset_currencies`) et dans le résumé (`dataset_currencies`, avec le nombre de mois/sens par devise). La colonne `notes` du résumé signale ce qui est à vérifier : plusieurs devises, devise manquante (`N/A`), aucune valeur dans la devise de Trading Economics, conversion impossible, mois avec un écart aberrant (`flag`, ratio TE/dataset > 3× ou < 1/3 : erreur d'échelle ou de devise).
 
@@ -113,6 +115,7 @@ Chaque script de comparaison ajoute ses résultats dans la base SQL Server `Dnex
 | `compare_clustered_vs_tradingeconomics.py` | `dbo.clustered_vs_tradingeconomics` |
 | `compare_all_clustered_vs_tradingeconomics.py` | `dbo.all_clustered_vs_tradingeconomics`, `dbo.all_clustered_vs_tradingeconomics_summary` |
 | `check_months_vs_tradingeconomics.py` | `dbo.month_checks_clustered_vs_tradingeconomics` |
+| `check_duplicates.py` | `dbo.customs_duplicates`, `dbo.customs_duplicates_summary` |
 
 - Les fichiers CSV/Excel restent écrits comme avant ; la base s'y ajoute.
 - Chaque exécution ajoute ses lignes sans effacer les précédentes, avec la date d'exécution dans `run_at` (la même pour le détail et le résumé d'une exécution).
@@ -124,6 +127,25 @@ Chaque script de comparaison ajoute ses résultats dans la base SQL Server `Dnex
   WHERE run_at = (SELECT MAX(run_at) FROM dbo.month_checks_clustered_vs_tradingeconomics);
   ```
 - Instance ou nom de base différents : `SQL_SERVER` et `DATABASE` en haut de `results_db.py`. Nom d'une table : constante `DB_TABLE` (et `DB_SUMMARY_TABLE`) en haut du script.
+
+## Lignes en double dans les datasets customs
+
+`check_duplicates.py` compte, par mois et par sens (Export, Import et les autres flux de la table), les lignes en double des tables Snowflake brutes. Une ligne est en double quand une autre ligne de la même table a exactement les mêmes valeurs sur **toutes** ses colonnes (lues dans `INFORMATION_SCHEMA` : les colonnes communes, plus `Port` ou `HS Code Description` des tables extrafields).
+
+```bash
+python check_duplicates.py dnexr-dnexr-all-vnm-tf-customs-bilateral-monthly --month 2026-05
+python check_duplicates.py ds1 ds2 --year 2026              # plusieurs datasets, année complète
+python check_duplicates.py all --from 2025-01 --to 2025-06  # tous les datasets, intervalle
+python check_duplicates.py ds1 --month 2026-03 2026-05      # plusieurs mois
+python check_duplicates.py ds1                              # tout l'historique
+```
+
+- `all` = les datasets actifs de la plateforme DNext qui portent les labels **All HS codes** et **Customs** (90 aujourd'hui, dont VNM, HUN, BGR, MDA absents de Clustered), hors `TOO_LARGE` (Eurostat et UN Comtrade, plus d'un milliard de lignes chacun) ; toute table customs du schéma peut aussi être nommée explicitement.
+- Chaque ligne commence par `Country`, `Country name`, `Dataset name` (nom affiché sur la plateforme) et `Dataset` (code), lus par `dnext_catalog.py` dans l'API DNext (`GET /data/datasets` avec les relations `labels` et `location`). Connexion : variable `DNEXT_API_KEY` (ou clé `api_key` de la section `dnext` de `cred.yaml`), sinon `email` / `password` de cette section.
+- Les datasets sont interrogés en parallèle (`MAX_WORKERS = 4`).
+- Colonnes du détail : `status` (`DUPLICATES FOUND` / `NO DUPLICATES`), `total_rows`, `unique_rows`, `duplicate_rows`, `value_before`, `value_after` (doublons retirés), `duplicated_value`, `duplicate_rows_pct`, `duplicated_value_pct` (déjà en pourcentage : `23.5` = 23,5 %), `currencies`. Les valeurs sont multipliées par `Value Unit multiplier`, en devise d'origine.
+- Le résumé donne, par dataset, le total des doublons et la liste des mois/sens touchés (`notes`), ou le statut `table_introuvable`, `aucune_ligne`, `colonnes_manquantes`, `erreur`.
+- Sorties : `duplicates_result.xlsx` (feuilles Resume et Detail) et les tables SQL Server ci-dessus.
 
 ## Vérifier des mois précis contre Trading Economics
 

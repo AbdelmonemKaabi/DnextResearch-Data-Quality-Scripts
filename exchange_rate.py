@@ -194,6 +194,14 @@ USD_PEGGED_RATES = {
     "PAB": 1.0,  # balboa panameen : 1 PAB = 1 USD
 }
 
+# Parites fixes d'une periode donnee, utilisees seulement si aucune source ne fournit de taux pour
+# le mois : devise -> (taux devise -> USD, premier mois (annee, mois), dernier mois). Le boliviano
+# est fixe a 6.96 BOB = 1 USD de novembre 2011 a 2025 mais flotte depuis 2026 (11.88 en sept. 2026),
+# et currency-api n'a pas de taux BOB avant mars 2024.
+USD_PEG_FALLBACKS = {
+    "BOB": (1 / 6.96, (2011, 11), (2025, 12)),
+}
+
 # Source de secours pour les devises inconnues de Frankfurter (ex: EGP, ETB, MAD, NGN, PKR, TND,
 # TTD) : API currency-api (projet open source fawazahmed0/exchange-api), gratuite, sans cle, avec
 # un historique journalier. Deux miroirs du meme jeu de donnees, essayes dans cet ordre.
@@ -269,7 +277,8 @@ def get_monthly_usd_rate(currency: str, year: int, month: int, timeout: int = 10
       1. parite fixe avec l'USD (USD_PEGGED_RATES) ;
       2. API Frankfurter (get_monthly_average_rate : ~31 devises de reference BCE) ;
       3. si Frankfurter ne connait pas la devise (UnsupportedCurrencyError) : currency-api, avec la
-         meme methode (moyenne des taux des jours ouvrables du mois).
+         meme methode (moyenne des taux des jours ouvrables du mois) ;
+      4. si aucune source n'a de taux : parite fixe de la periode (USD_PEG_FALLBACKS).
 
     Renvoie le dict de la source utilisee ("rate", "days_used", "dates"), plus une cle "source".
 
@@ -280,9 +289,15 @@ def get_monthly_usd_rate(currency: str, year: int, month: int, timeout: int = 10
     if currency in USD_PEGGED_RATES:
         return {"rate": USD_PEGGED_RATES[currency], "days_used": 0, "dates": [], "source": "parite fixe USD"}
     try:
-        return {**get_monthly_average_rate(currency, year, month, timeout=timeout), "source": "Frankfurter"}
-    except UnsupportedCurrencyError:
-        return _get_monthly_average_rate_fallback(currency, year, month, timeout)
+        try:
+            return {**get_monthly_average_rate(currency, year, month, timeout=timeout), "source": "Frankfurter"}
+        except UnsupportedCurrencyError:
+            return _get_monthly_average_rate_fallback(currency, year, month, timeout)
+    except ExchangeRateError:
+        peg = USD_PEG_FALLBACKS.get(currency)
+        if peg is None or not peg[1] <= (year, month) <= peg[2]:
+            raise
+        return {"rate": peg[0], "days_used": 0, "dates": [], "source": "parite fixe USD (periode)"}
 
 
 if __name__ == "__main__":

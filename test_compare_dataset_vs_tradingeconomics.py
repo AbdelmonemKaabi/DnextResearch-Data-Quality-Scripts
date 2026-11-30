@@ -15,6 +15,7 @@ from compare_clustered_vs_tradingeconomics import _compare_country
 from compare_dataset_vs_tradingeconomics import (
     build_monthly,
     build_selection,
+    correct_currency,
     currency_inventory,
     dataset_notes,
     load_selection_file,
@@ -115,6 +116,45 @@ def test_inventaire_et_notes_devises() -> None:
     print("OK  test_inventaire_et_notes_devises")
 
 
+def test_parite_fixe_de_secours_boliviano() -> None:
+    """BOB sans taux de marche : 6.96 BOB = 1 USD pendant la periode du peg, erreur apres."""
+    import exchange_rate
+
+    def no_market_rate(currency, year, month, timeout=10):
+        raise exchange_rate.UnsupportedCurrencyError(currency)
+
+    def no_fallback_rate(currency, year, month, timeout=10):
+        raise exchange_rate.ExchangeRateError(f"aucun taux {currency}")
+
+    saved = exchange_rate.get_monthly_average_rate, exchange_rate._get_monthly_average_rate_fallback
+    exchange_rate.get_monthly_average_rate, exchange_rate._get_monthly_average_rate_fallback = no_market_rate, no_fallback_rate
+    try:
+        rate = exchange_rate.get_monthly_usd_rate("BOB", 2017, 1)
+        assert abs(rate["rate"] * 6.96 - 1) < 1e-12 and rate["source"] == "parite fixe USD (periode)", rate
+        try:
+            exchange_rate.get_monthly_usd_rate("BOB", 2026, 9)
+            raise AssertionError("Hors periode du peg : pas de taux invente")
+        except exchange_rate.ExchangeRateError:
+            pass
+    finally:
+        exchange_rate.get_monthly_average_rate, exchange_rate._get_monthly_average_rate_fallback = saved
+    print("OK  test_parite_fixe_de_secours_boliviano")
+
+
+def test_correction_devise_canada() -> None:
+    """Canada marque USD des valeurs en CAD : corrigees en CAD, comparees sans conversion."""
+    raw = _raw([(JAN, "Export", "USD", 100.0), (JAN, "Import", " usd ", 90.0)])
+    fixed, note = correct_currency(raw, "dnexr-statscan-all-can-tf-customs-bilateral-monthly")
+    assert fixed["Currency"].tolist() == ["CAD", "CAD"], fixed
+    assert "USD" in note and "CAD" in note, note
+    assert raw["Currency"].tolist() == ["USD", " usd "], "Les totaux d'origine ne sont pas modifies"
+    monthly = build_monthly(fixed, "CAD")
+    assert set(monthly["compared_in"]) == {"CAD"} and monthly["Total Value"].tolist() == [100.0, 90.0], monthly
+    same, no_note = correct_currency(raw, "dnexr-all-che-tf-customs-bilateral-monthly")
+    assert same is raw and no_note == "", "Autres datasets : aucune correction"
+    print("OK  test_correction_devise_canada")
+
+
 def test_periodes_saisies_a_la_main() -> None:
     """--month AAAA-MM -> un mois, --year AAAA -> 12 mois ; sans periode -> tout l'historique."""
     assert parse_period("2025-03") == [dt.date(2025, 3, 1)]
@@ -200,6 +240,8 @@ if __name__ == "__main__":
         test_match_apres_conversion,
         test_comparaison_en_devise_locale,
         test_inventaire_et_notes_devises,
+        test_correction_devise_canada,
+        test_parite_fixe_de_secours_boliviano,
         test_periodes_saisies_a_la_main,
         test_selection_par_fichier,
     ]

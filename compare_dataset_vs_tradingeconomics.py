@@ -78,6 +78,14 @@ from snowflake_client import run_query
 # locale ni convertie, elle est signalee dans les notes.
 MISSING_CURRENCIES = {"", "N/A", "NA", "NAN", "NONE"}
 
+# Datasets dont la colonne Currency est fausse : dataset -> (devise affichee, devise reelle des
+# valeurs). Statistics Canada publie en CAD mais le dataset marque USD : le ratio TE/dataset suit le
+# taux CAD->USD annee par annee, et en CAD les deux sources concordent (ecart median < 3 %).
+CURRENCY_CORRECTIONS = {
+    "dnexr-statscan-all-can-tf-customs-bilateral-monthly": ("USD", "CAD"),
+    "dnexr-statscan-all-can-tf-customs-extrafields-monthly": ("USD", "CAD"),
+}
+
 # Ratio TE / dataset au-dela duquel (ou en deca de son inverse) un mois est signale : un tel
 # ecart vient d'une erreur d'echelle (milliers, millions) ou de devise, pas d'une revision.
 ABERRANT_RATIO = 3.0
@@ -331,6 +339,18 @@ def _export_import_only(raw: pd.DataFrame) -> pd.DataFrame:
     return df[df["Trade Direction"].isin(COMPARED_FLOWS)]
 
 
+def correct_currency(raw: pd.DataFrame, dataset: str) -> tuple[pd.DataFrame, str]:
+    """Remplace la devise affichee par la devise reelle pour un dataset de CURRENCY_CORRECTIONS.
+    Renvoie (totaux corriges, note a afficher, vide si aucune correction)."""
+    if dataset not in CURRENCY_CORRECTIONS:
+        return raw, ""
+    labelled, actual = CURRENCY_CORRECTIONS[dataset]
+    df = raw.copy()
+    mask = df["Currency"].fillna("").astype(str).str.strip().str.upper() == labelled
+    df.loc[mask, "Currency"] = actual
+    return df, f"devise corrigee : valeurs marquees {labelled} traitees comme {actual} (libelle faux dans la source)"
+
+
 def currency_inventory(raw: pd.DataFrame) -> dict[str, int]:
     """Devises du dataset sur tout son historique -> nombre de (mois, sens) Export/Import ou elles
     portent une valeur non nulle, de la plus frequente a la moins frequente."""
@@ -447,6 +467,7 @@ def compare_dataset(
     else:
         raw = _fetch_dataset_totals(dataset)
     raw["Month"] = pd.to_datetime(raw["Month"]).dt.date
+    raw, correction_note = correct_currency(raw, dataset)
     inventory = currency_inventory(raw)
     base["dataset_currencies"] = ", ".join(f"{c} ({n})" for c, n in inventory.items())
     te_months = pd.to_datetime(te_df["Month"]).dt.date
@@ -490,7 +511,7 @@ def compare_dataset(
     # (les mois absents du dataset, presents seulement chez TE, ne sont dans aucune des deux).
     compared_in = result["compared_in"].dropna().value_counts()
     usage = ", ".join(f"{c}: {n}" for c, n in compared_in.items())
-    notes = dataset_notes(inventory, te_currency, result) + ([missing_note] if missing_note else [])
+    notes = ([correction_note] if correction_note else []) + dataset_notes(inventory, te_currency, result) + ([missing_note] if missing_note else [])
     return result, {**base, "status": "compare", "compared_in": usage, **summary, "notes": " | ".join(notes)}
 
 
